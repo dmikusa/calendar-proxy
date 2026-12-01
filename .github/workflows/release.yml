@@ -63,6 +63,42 @@ jobs:
         with:
           persist-credentials: false
 
+      # The ubuntu-26.04 runner images enable the containerd image store by
+      # default, and Docker before 29.9.0 has a pull bug that leaves an image
+      # in the daemon missing blobs it skipped because the layers were already
+      # unpacked on disk (moby/moby#49784). pack copies the builder's base
+      # layers out of the daemon with `docker save`, so that image makes the
+      # build fail with "failed to fetch base layers" before any compilation
+      # starts (buildpacks/pack#2747, buildpacks/pack#2527). Use the classic
+      # image store until the runner images ship a fixed Docker:
+      # actions/runner-images#15330.
+      - name: Disable containerd image store
+        run: |
+          set -euo pipefail
+
+          # Merge the setting in rather than clobbering whatever else the
+          # runner's daemon.json configures.
+          FEATURE='{"containerd-snapshotter": false}'
+          if [ -s /etc/docker/daemon.json ]; then
+            sudo jq --argjson f "$FEATURE" '.features = ((.features // {}) + $f)' \
+              /etc/docker/daemon.json > /tmp/daemon.json
+          else
+            echo "{\"features\": $FEATURE}" > /tmp/daemon.json
+          fi
+          sudo mkdir -p /etc/docker
+          sudo mv /tmp/daemon.json /etc/docker/daemon.json
+          sudo systemctl restart docker
+
+          for _ in $(seq 30); do
+            docker info > /dev/null 2>&1 && break
+            sleep 1
+          done
+
+          if docker info --format '{{json .DriverStatus}}' | grep -q containerd.snapshotter; then
+            echo "::error::Docker is still using the containerd image store"
+            exit 1
+          fi
+
       - name: Compute version
         id: version
         run: |
