@@ -114,7 +114,7 @@ jobs:
           echo "tag=${BASE}-${SHORT_HASH}-snapshot" >> "$GITHUB_OUTPUT"
 
       - name: Install pack CLI
-        uses: buildpacks/github-actions/setup-pack@0f33674a6e9aaddbdce74e58983bc1812871453e # v6.2.4
+        uses: buildpacks/github-actions/setup-pack@7078125d8e32d4e192e8d06eefc2fc3a76eb16ad # v6.2.5
 
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
