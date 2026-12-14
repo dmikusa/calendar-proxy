@@ -4,7 +4,7 @@
     "config:recommended",
     "helpers:pinGitHubActionDigests"
   ],
-  "minimumReleaseAge": "7 days",
+  "minimumReleaseAge": "3 days",
   "labels": ["dependencies"],
   "dependencyDashboard": {
     "enabled": true
@@ -41,8 +41,12 @@
       "matchManagers": ["github-actions"],
       "matchPackageNames": ["dtolnay/rust-toolchain"],
       "matchUpdateTypes": ["digest"],
+      "minimumReleaseAge": "0 days",
       "dependencyDashboardApproval": false,
-      "automerge": false
+      "automerge": false,
+      "prBodyNotes": [
+        "> [!WARNING]\n> **No cooldown period.** Digest updates for `dtolnay/rust-toolchain` bypass `minimumReleaseAge`, so review the upstream action changes before merging."
+      ]
     }
   ]
 }
