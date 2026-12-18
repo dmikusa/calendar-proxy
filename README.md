@@ -99,3 +99,22 @@ cargo test
 cargo fmt --check
 cargo clippy -- -D warnings
 ```
+
+## Releasing
+
+Calendar Proxy releases are staged from `main` and the release image is retagged
+when the draft release is published.
+
+1. Run **Actions → Bump version** with the next semver version. The workflow
+   updates `Cargo.toml` and `Cargo.lock`, opens a signed PR as the GitHub App bot,
+   and enables squash auto-merge.
+2. Once merged, the push to `main` builds and publishes a snapshot OCI image
+   (`<version>-<short-sha>-snapshot`) and creates or updates draft release
+   `v<version>` with the gzipped binary. Pushes for an already-published version
+   are no-ops.
+3. Review and publish the draft. Publishing runs **Tag release image**, which
+   retags the existing snapshot image as `<version>` and `latest`.
+4. After publishing, run **Actions → Bump version** with the next version so
+   `main` starts staging the next draft.
+
+See [docs/ci.md](docs/ci.md) for the workflow internals and repository setup.
