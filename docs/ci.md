@@ -11,7 +11,7 @@ published release, and keeping dependencies current.
 | CI | `ci.yml` | PR targeting `main`, push to `main` | Format check, clippy, tests, plus a zizmor scan of the workflow files |
 | Build and Release | `release.yml` | Push to `main` | Builds a snapshot OCI image, extracts the binary, and creates or updates a draft release. Skipped when the version is already published |
 | Tag release image | `tag-release.yml` | A release is published | Retags the snapshot image as the release version and `latest` |
-| Bump version | `bump-version.yml` | Manual (`workflow_dispatch`) | Bumps `Cargo.toml`, opens a PR, enables auto-merge |
+| Bump version | `bump-version.yml` | Manual (`workflow_dispatch`) | Bumps `Cargo.toml`, opens a signed bot PR, enables auto-merge |
 | Renovate | `renovate.yml` | Daily at 04:00 UTC, or manual | Runs self-hosted Renovate to open dependency PRs |
 
 ## CI (`ci.yml`)
@@ -32,9 +32,9 @@ scope it needs.
 ## Dependency automation (`renovate.yml`)
 
 Self-hosted Renovate runs daily at 04:00 UTC and on demand. It authenticates with
-the `RENOVATE_TOKEN` secret and reads `renovate.json` for its rules: Cargo and
-GitHub Actions managers, a 7-day minimum release age, Actions pinned to commit
-digests, and the `dependencies` label on everything it opens.
+a short-lived GitHub App installation token and reads `renovate.json` for its
+rules: Cargo and GitHub Actions managers, a 3-day minimum release age, Actions
+pinned to commit digests, and the `dependencies` label on everything it opens.
 
 Renovate pushes branches with its own token, so when a Renovate PR merges, the
 push to `main` triggers `release.yml` the same way a hand-made merge would.
@@ -49,9 +49,10 @@ will carry.
 The version has to match `X.Y.Z` and has to be greater than the version currently
 in `Cargo.toml`. Comparison is numeric on each part (`major * 1000000 + minor *
 1000 + patch`), not a string compare. If it passes, the workflow rewrites
-`Cargo.toml`, syncs the root package's entry in `Cargo.lock`, pushes a branch named
-`bump-version-<version>`, opens a PR labeled `dependencies`, and enables squash
-auto-merge on it.
+`Cargo.toml`, syncs the root package's entry in `Cargo.lock`, and uses
+`peter-evans/create-pull-request` with the GitHub App token and `sign-commits:
+true` to push a signed commit on `bump-version-<version>`, open a PR labeled
+`dependencies`, and enable squash auto-merge on it.
 
 The lockfile is synced with `cargo update -p calendar-proxy`, which rewrites the
 one line that holds the root package's version. Not `cargo generate-lockfile`:
@@ -63,9 +64,9 @@ to Renovate.
 
 Merging that PR puts the new version on `main`, and that is what makes the next
 build a release candidate. Nothing else in the repo sets the version, so a release
-can't happen without this workflow or an equivalent hand edit. The commit is
-authored as the PAT's owner, so the commit, the PR and the merge all carry the same
-identity rather than mixing a bot commit with a human merge.
+can't happen without this workflow or an equivalent hand edit. The commit and PR
+are created as the GitHub App bot, and the commit is signed by GitHub so it
+satisfies the repository's `required_signatures` rule.
 
 ### When in the cycle this runs
 
@@ -86,8 +87,8 @@ nothing, because `release.yml` checks for a published release before it starts.
 The push is silently a no-op for the release pipeline, which is easy to mistake
 for a broken workflow. That is the first item in [Known rough edges](#known-rough-edges).
 
-This job runs as a PAT, not as `GITHUB_TOKEN`. The reasoning is in [Why the
-version bump uses a PAT](#why-the-version-bump-uses-a-pat).
+This job runs as the GitHub App, not as `GITHUB_TOKEN`. The reasoning is in [Why
+the version bump uses the GitHub App](#why-the-version-bump-uses-the-github-app).
 
 ## Build and release (`release.yml`)
 
@@ -154,41 +155,35 @@ graph TD
 The draft release is the gate. Everything up to it runs on its own, and nothing
 becomes a release until someone publishes it.
 
-## Why the version bump uses a PAT
+## Why the version bump uses the GitHub App
 
-The bump workflow needs to push a branch, open a PR, and enable auto-merge. Three
-separate things get in the way of doing that with `GITHUB_TOKEN`:
+The bump workflow needs to open a PR, enable auto-merge, and trigger the release
+workflow when that PR merges. Using the default `GITHUB_TOKEN` gets in the way:
 
-1. `actions/checkout` runs with `persist-credentials: false`, so `git` has no
-   credentials and `git push` fails with `could not read Username for
-   'https://github.com'`. This is fixable on its own (running `gh auth setup-git`
-   gives `git` the CLI as a credential helper), but doing that alone isn't enough.
-2. GitHub refuses PR creation with `GITHUB_TOKEN` unless the repository setting
-   "Allow GitHub Actions to create and approve pull requests" is on. The
-   `pull-requests: write` scope does not override it. The setting is off here, and
-   turning it on would let every workflow in the repo open PRs.
-3. When `GITHUB_TOKEN` enables auto-merge, GitHub attributes the merge to
+1. GitHub refuses PR creation with `GITHUB_TOKEN` unless the repository setting
+   "Allow GitHub Actions to create and approve pull requests" is on. The setting
+   is off here, and turning it on would let every workflow in the repo open PRs.
+2. When `GITHUB_TOKEN` enables auto-merge, GitHub attributes the merge to
    `github-actions[bot]`, and pushes made with that token do not trigger
    workflows. The merge lands, `release.yml` never runs, and no release is
    produced.
+3. Commits made with `GITHUB_TOKEN` are not signed, which conflicts with the
+   repository's `required_signatures` rule.
 
-The workflow uses the `RENOVATE_TOKEN` secret instead. A PAT isn't subject to the
-repository setting, and a PAT-driven merge triggers `release.yml` normally. Because
-the PAT carries the write permissions, the workflow itself only asks for
-`contents: read`.
+The workflow mints a short-lived GitHub App installation token from
+`APP_CLIENT_ID` and `APP_PRIVATE_KEY` and passes it to
+`peter-evans/create-pull-request` with `sign-commits: true`. The action creates the
+branch, commit, and PR as the bot, and GitHub signs the commit. The app token can
+also enable auto-merge, and the bot merge triggers `release.yml` normally.
 
-Checkout is deliberately not given the PAT. Passing it would make the PAT the
-token that `actions/checkout` writes into its temporary credential file, and there
-is no reason for that: the repo is public, so the job's read-only `GITHUB_TOKEN`
-is enough to clone it. The PAT is only present in the environment of the two
-steps that need it, and `gh auth setup-git` records the `gh` credential helper
-rather than the token itself.
+Checkout still uses the job's read-only `GITHUB_TOKEN`: the app token is never
+passed to `actions/checkout` or written to disk as a git credential.
 
 ## Repository settings this depends on
 
 | Setting | Required value | Where |
 |---|---|---|
-| `RENOVATE_TOKEN` secret | PAT with Contents write and Pull requests write | Repository secrets. Used by Renovate and by the version bump |
+| `APP_CLIENT_ID` and `APP_PRIVATE_KEY` secrets | GitHub App installed on the repository with Contents write and Pull requests write (Renovate also needs its workflow permissions) | Repository secrets. Used by Renovate and by the version bump |
 | Auto-merge | Enabled | Settings, General |
 | `dependencies` label | Must exist | Issues, Labels. Both Renovate and the bump workflow apply it |
 | Allow GitHub Actions to create and approve pull requests | Can stay off | Settings, Actions, General |
@@ -223,16 +218,10 @@ So the ruleset is a real gate for anyone who is not an admin, and a guardrail
 against accidents for anyone who is. It is not a guarantee that a particular merge
 waited for CI.
 
-Whether it gates the version bump depends on who owns `RENOVATE_TOKEN`, which
-isn't recorded in the repo. If that account is a repository admin, its merge can
-bypass the required checks. If it isn't, the checks have to pass for the merge to
-go through.
-
-Related, and worth knowing before narrowing that bypass: the bump workflow builds
-its commit in CI, where there is no signing key, so the commit is unsigned. It
-rides in on an admin merge today. Under `required_signatures` without the bypass,
-it would need another route, such as creating the commit through the GitHub API,
-which signs the commits it creates.
+The bump workflow creates its commit through the GitHub API with
+`sign-commits: true`, so the bot commit is signed by GitHub and does not depend on
+an admin bypass. The required checks still apply to the PR unless the merging
+actor is an admin role with the bypass.
 
 ## Known rough edges
 
@@ -249,11 +238,6 @@ The snapshot tag is computed in two places. `release.yml` uses `git rev-parse
 --short HEAD`, which lets Git pick the abbreviation length, while `tag-release.yml`
 uses `--short=7`. Both produce 7 characters at this repo's size, but a larger repo
 would let them drift apart and the `crane tag` step would fail to find the image.
-
-Auto-merge on the bump PR is not a hard CI gate, but for a different reason than
-"nothing protects `main`". The ruleset does require the `test` and `Run zizmor 🌈`
-checks; the admin bypass means the merge isn't held to them. See [The ruleset on
-`main`](#the-ruleset-on-main).
 
 ## Running the same checks locally
 
